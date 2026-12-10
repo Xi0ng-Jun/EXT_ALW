@@ -20,6 +20,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -71,6 +72,19 @@ def _none(val: str | None) -> str | None:
     return val
 
 
+def _resolve_reflection_max_tokens(explicit: int | None, scenario: Any) -> int:
+    if explicit is not None:
+        return int(explicit)
+    dev = getattr(scenario, "developer", None) or {}
+    if dev.get("max_output_tokens"):
+        return int(dev["max_output_tokens"])
+    cmd = " ".join(str(x) for x in (dev.get("command") or ()))
+    m = re.search(r"CLAUDE_CODE_MAX_OUTPUT_TOKENS=(\d+)", cmd)
+    if m:
+        return int(m.group(1))
+    return DEFAULT_REFLECTION_MAX_TOKENS
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="GEPA prompt evolution on ALW practice12 (48 h wall-clock budget)"
@@ -109,8 +123,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--reflection-max-tokens",
         type=int,
-        default=DEFAULT_REFLECTION_MAX_TOKENS,
-        help="max_tokens for reflection LM requests",
+        default=None,
+        help="max_tokens for reflection LM requests (default: scenario.developer.max_output_tokens or 128000)",
     )
     p.add_argument(
         "--max-consecutive-reflection-failures",
@@ -180,6 +194,9 @@ def dry_run(args: argparse.Namespace) -> int:
         or scenario.models.get("solver")
         or DEFAULT_SOLVER_MODEL
     )
+    resolved_max_tokens = _resolve_reflection_max_tokens(
+        getattr(args, "reflection_max_tokens", None), scenario
+    )
     probe_info: dict[str, Any] | None = None
     if getattr(args, "probe_reflection", False):
         key_env = scenario.models.get("upstream_key_env", "SSAP_UPSTREAM_KEY")
@@ -199,7 +216,7 @@ def dry_run(args: argparse.Namespace) -> int:
                         model=resolved_model,
                         pool=DEFAULT_REFLECTION_POOL,
                         owner=f"{DEFAULT_REFLECTION_OWNER}_probe",
-                        max_tokens=args.reflection_max_tokens,
+                        max_tokens=resolved_max_tokens,
                         max_retries=2,
                         expected_response_model=_none(args.expected_response_model),
                     )
@@ -236,7 +253,7 @@ def dry_run(args: argparse.Namespace) -> int:
         "use_merge": False,
         "cache_evaluation": True,
         "reflection_model": resolved_model,
-        "reflection_max_tokens": int(args.reflection_max_tokens),
+        "reflection_max_tokens": resolved_max_tokens,
         "max_consecutive_reflection_failures": int(
             getattr(args, "max_consecutive_reflection_failures", DEFAULT_MAX_CONSECUTIVE_REFLECTION_FAILURES)
         ),
@@ -290,6 +307,9 @@ def run(
         or scenario.models.get("developer")
         or scenario.models.get("solver")
         or DEFAULT_SOLVER_MODEL
+    )
+    resolved_max_tokens = _resolve_reflection_max_tokens(
+        getattr(args, "reflection_max_tokens", None), scenario
     )
 
     deadline = DeadlineGuard(
@@ -357,7 +377,7 @@ def run(
                     model=resolved_model,
                     pool=DEFAULT_REFLECTION_POOL,
                     owner=DEFAULT_REFLECTION_OWNER,
-                    max_tokens=args.reflection_max_tokens,
+                    max_tokens=resolved_max_tokens,
                     max_consecutive_failures=max_consec,
                     expected_response_model=expected_model,
                     on_drift=lambda _err: _write_stop_file("model_drift"),
@@ -457,6 +477,7 @@ def run(
         "method": "gepa",
         "stop_reason": stop_reason,
         "seed": int(args.seed),
+        "reflection_max_tokens": resolved_max_tokens,
         "deadline_hours": float(args.hours),
         "deadline_start_unix": deadline.start_unix,
         "deadline_reached": adapter.deadline_reached,
@@ -531,7 +552,7 @@ def run_gepa(
     model: str | None = None,
     expected_response_model: str | None = DEFAULT_EXPECTED_RESPONSE_MODEL,
     expected_hash_prefix: str | None = V0_HASH_PREFIX,
-    reflection_max_tokens: int = DEFAULT_REFLECTION_MAX_TOKENS,
+    reflection_max_tokens: int | None = None,
     max_consecutive_reflection_failures: int = DEFAULT_MAX_CONSECUTIVE_REFLECTION_FAILURES,
     skip_startup_probe: bool = False,
     no_gateway: bool = False,
@@ -553,7 +574,9 @@ def run_gepa(
         model=model,
         expected_response_model=expected_response_model or "",
         expected_hash_prefix=expected_hash_prefix or "",
-        reflection_max_tokens=int(reflection_max_tokens),
+        reflection_max_tokens=(
+            int(reflection_max_tokens) if reflection_max_tokens is not None else None
+        ),
         max_consecutive_reflection_failures=int(max_consecutive_reflection_failures),
         skip_startup_probe=bool(skip_startup_probe),
         probe_reflection=False,
