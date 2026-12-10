@@ -60,21 +60,64 @@ exec "$HB_CLAUDE" "$@"
 """
 
 
+V0_MANIFEST_CONTENT = (
+    "# What is in this folder\n"
+    "\n"
+    "Nothing is added yet: this is the general agent (Claude Code) as it is.\n"
+    "\n"
+    "- `start`: launches Claude Code with the arguments and the task instruction it is given.\n"
+    "  It also wires three places into the launch; all three are empty, so they change nothing.\n"
+    "  - `CLAUDE.md`: appended to the system prompt when not empty.\n"
+    "  - `settings.json`: passed as Claude Code settings when not empty.\n"
+    "  - `bin/`: put on the agent's PATH.\n"
+)
+
+
+def _locate_v0_harness_source() -> Path | None:
+    candidates: list[Path] = []
+    try:
+        import harness_builder
+
+        hb_root = Path(harness_builder.__file__).resolve().parents[2]
+        candidates.append(hb_root / "scenarios" / "alw" / "harness")
+    except Exception:
+        pass
+    if os.environ.get("HB_REPO"):
+        candidates.append(Path(os.environ["HB_REPO"]).resolve() / "scenarios" / "alw" / "harness")
+    candidates.append(HB_23123B4_V0_HARNESS)
+    for c in candidates:
+        if c.is_dir() and (c / "start").is_file() and (c / "MANIFEST.md").is_file():
+            return c
+    return None
+
+
 def copy_v0_harness(dst: Path) -> Path:
     """Copy the exact ``23123b4`` Claude ``v0`` harness (hash prefix ``1ed4a20019e7``)."""
     if dst.exists():
         shutil.rmtree(dst)
-    if HB_23123B4_V0_HARNESS.is_dir():
-        shutil.copytree(HB_23123B4_V0_HARNESS, dst, symlinks=True)
-        return dst
-    dst.mkdir(parents=True)
-    (dst / "bin").mkdir()
-    (dst / "bin" / ".gitkeep").write_text("", encoding="utf-8")
-    (dst / "CLAUDE.md").write_text("", encoding="utf-8")
-    (dst / "settings.json").write_text("", encoding="utf-8")
-    start = dst / "start"
-    start.write_text(V0_START_CONTENT, encoding="utf-8")
-    os.chmod(start, 0o755)
+    src = _locate_v0_harness_source()
+    if src is not None:
+        shutil.copytree(src, dst, symlinks=True)
+    else:
+        dst.mkdir(parents=True)
+        (dst / "bin").mkdir()
+        (dst / "bin" / ".gitkeep").write_text("", encoding="utf-8")
+        (dst / "CLAUDE.md").write_text("", encoding="utf-8")
+        (dst / "MANIFEST.md").write_text(V0_MANIFEST_CONTENT, encoding="utf-8")
+        (dst / "settings.json").write_text("", encoding="utf-8")
+        start = dst / "start"
+        start.write_text(V0_START_CONTENT, encoding="utf-8")
+        os.chmod(start, 0o755)
+    try:
+        from harness_builder.harness_repo import tree_hash
+
+        h = tree_hash(dst)
+        if not h.startswith("1ed4a20019e7"):
+            raise AssertionError(
+                f"v0 harness at {dst} has tree_hash {h[:12]}, expected prefix 1ed4a20019e7"
+            )
+    except ImportError:
+        pass
     return dst
 
 
