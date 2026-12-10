@@ -934,6 +934,110 @@ print("STDLIB_ONLY_E2E_OK")
             )
             self.assertIn("STDLIB_ONLY_E2E_OK", proc.stdout)
 
+    def test_preflight_shared_host_active_containers(self) -> None:
+        import getpass
+        import subprocess
+
+        pkg_script = Path(_REPO_ROOT) / "scripts" / "package_for_server.sh"
+        hb_src = Path(sc.__file__).resolve().parents[1]
+        hb_root = hb_src.parent
+        me = getpass.getuser()
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            fake_hb = td_p / "hb"
+            fake_hb.mkdir()
+            os.symlink(hb_src, fake_hb / "src")
+            (fake_hb / "scripts").mkdir()
+            shutil.copy2(hb_root / "scripts" / "side_exam.py", fake_hb / "scripts" / "side_exam.py")
+            copy_v0_harness(fake_hb / "scenarios" / "alw" / "harness")
+
+            shim_bin = td_p / "bin"
+            shim_bin.mkdir()
+            # Minimal git shim reporting clean 23123b4 commit
+            git_shim = shim_bin / "git"
+            git_shim.write_text(
+                "#!/usr/bin/env bash\n"
+                "for a in \"$@\"; do\n"
+                "  if [[ \"$a\" == \"rev-parse\" ]]; then echo 23123b4bc2a0b325ab56b97a296469c67d782551; exit 0; fi\n"
+                "  if [[ \"$a\" == \"status\" ]]; then exit 0; fi\n"
+                "done\n",
+                encoding="utf-8",
+            )
+            os.chmod(git_shim, 0o755)
+
+            # Docker shim controlled via FAKE_PS / FAKE_WDIR / FAKE_MOUNTS env vars
+            docker_shim = shim_bin / "docker"
+            docker_shim.write_text(
+                "#!/usr/bin/env bash\n"
+                "case \"$1\" in\n"
+                "  image) exit 0 ;;\n"
+                "  ps) printf '%s\\n' \"${FAKE_PS:-}\" ;;\n"
+                "  inspect)\n"
+                "    if [[ \"$*\" == *working_dir* ]]; then printf '%s\\n' \"${FAKE_WDIR:-}\";\n"
+                "    else printf '%s\\n' \"${FAKE_MOUNTS:-}\"; fi ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            os.chmod(docker_shim, 0o755)
+
+            workdir = td_p / "my_workdir"
+            workdir.mkdir()
+            base_env = {
+                "PATH": f"{shim_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "HOME": str(td_p / "my_home"),
+                "HB_REPO": str(fake_hb),
+                "EX_DIR": _REPO_ROOT,
+                "WORKDIR": str(workdir),
+                "SSAP_UPSTREAM_KEY": "secret-do-not-print",
+                "SSAP_GATEWAY": "http://127.0.0.1:9",
+            }
+
+            def run_pf(extra_env: dict[str, str]):
+                env = {**base_env, **extra_env}
+                return subprocess.run(
+                    [str(pkg_script), "--preflight"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+
+            # (a) Another user's hb.run container -> [WARN], rc 0
+            r_other = run_pf({
+                "FAKE_PS": "abc123 colleague_container",
+                "FAKE_WDIR": "/localdata/colleague/hb-run/out",
+            })
+            self.assertEqual(r_other.returncode, 0, r_other.stdout + r_other.stderr)
+            self.assertIn("[WARN]", r_other.stderr)
+            self.assertIn("another user", r_other.stderr)
+            self.assertNotIn("secret-do-not-print", r_other.stdout + r_other.stderr)
+
+            # (b) Current user's hb.run container -> [FAIL], rc 1
+            r_own = run_pf({
+                "FAKE_PS": "def456 my_container",
+                "FAKE_WDIR": f"/localdata/{me}/hb-run/out",
+            })
+            self.assertEqual(r_own.returncode, 1, r_own.stdout + r_own.stderr)
+            self.assertIn("[FAIL]", r_own.stderr)
+
+            # (c) Current user's hb.run container + ALLOW_ACTIVE_CONTAINERS=1 -> [WARN], rc 0
+            r_allow = run_pf({
+                "FAKE_PS": "def456 my_container",
+                "FAKE_WDIR": f"/localdata/{me}/hb-run/out",
+                "ALLOW_ACTIVE_CONTAINERS": "1",
+            })
+            self.assertEqual(r_allow.returncode, 0, r_allow.stdout + r_allow.stderr)
+            self.assertIn("ALLOW_ACTIVE_CONTAINERS=1", r_allow.stderr)
+
+            # (d) Mount-source fallback matching WORKDIR -> [FAIL], rc 1
+            r_mount = run_pf({
+                "FAKE_PS": "ghi789 workdir_container",
+                "FAKE_WDIR": "",
+                "FAKE_MOUNTS": f"{workdir}/states/r0001/out",
+            })
+            self.assertEqual(r_mount.returncode, 1, r_mount.stdout + r_mount.stderr)
+            self.assertIn("[FAIL]", r_mount.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

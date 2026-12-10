@@ -85,13 +85,71 @@ ok "gepa verified (commit ${EXPECTED_GEPA_COMMIT}, api.py sha256=${gepa_api_sha}
 docker image inspect "${EXPECTED_IMAGE}" >/dev/null 2>&1 || fail "Docker image not found: ${EXPECTED_IMAGE}"
 ok "Docker image present: ${EXPECTED_IMAGE}"
 
-# 6. Verify zero active hb.run= containers competing for gateway slots
+# 6. Check active hb.run= containers (warn on other users' containers on shared host; fail on own unless ALLOW_ACTIVE_CONTAINERS=1)
 active_hb="$(docker ps --filter 'label=hb.run' --format '{{.ID}} {{.Names}}')"
 if [[ -n "${active_hb}" ]]; then
-  echo "${active_hb}" >&2
-  fail "active hb.run= containers detected; wait until idle before launch"
+  me="$(id -un)"
+  own_prefixes=("/localdata/${me}/")
+  [[ -n "${HOME:-}" ]] && own_prefixes+=("${HOME%/}/")
+  [[ -n "${WORKDIR:-}" ]] && own_prefixes+=("${WORKDIR%/}/")
+  path_is_own() {
+    local p="$1"
+    local pref
+    for pref in "${own_prefixes[@]}"; do
+      if [[ "${p}" == "${pref}"* || "${p}/" == "${pref}" ]]; then
+        return 0
+      fi
+    done
+    return 1
+  }
+  own_containers=()
+  other_containers=()
+  while IFS= read -r line; do
+    [[ -z "${line}" ]] && continue
+    cid="${line%% *}"
+    cname="${line#* }"
+    wdir="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "${cid}" 2>/dev/null || true)"
+    [[ "${wdir}" == "<no value>" ]] && wdir=""
+    is_own=0
+    if [[ -n "${wdir}" ]]; then
+      path_is_own "${wdir}" && is_own=1
+    else
+      mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "${cid}" 2>/dev/null || true)"
+      has_mount=0
+      while IFS= read -r msrc; do
+        [[ -z "${msrc}" || "${msrc}" == "<no value>" ]] && continue
+        has_mount=1
+        if path_is_own "${msrc}"; then
+          is_own=1
+          break
+        fi
+      done <<< "${mounts}"
+      [[ "${has_mount}" -eq 0 ]] && is_own=1
+    fi
+    info="${cid} ${cname}${wdir:+ (${wdir})}"
+    if [[ "${is_own}" -eq 1 ]]; then
+      own_containers+=("${info}")
+    else
+      other_containers+=("${info}")
+    fi
+  done <<< "${active_hb}"
+
+  if [[ "${#other_containers[@]}" -gt 0 ]]; then
+    echo "[WARN] active hb.run= container(s) from another user on shared host (not blocking): ${other_containers[*]}" >&2
+  fi
+  if [[ "${#own_containers[@]}" -gt 0 ]]; then
+    printf '%s\n' "${own_containers[@]}" >&2
+    if [[ "${ALLOW_ACTIVE_CONTAINERS:-0}" == "1" ]]; then
+      echo "[WARN] ALLOW_ACTIVE_CONTAINERS=1 set; continuing despite own active containers" >&2
+    else
+      fail "active hb.run= container(s) belonging to ${me} detected; wait until idle or set ALLOW_ACTIVE_CONTAINERS=1"
+    fi
+  else
+    ok "zero active hb.run= containers belonging to ${me}"
+  fi
+else
+  ok "zero active hb.run= containers"
 fi
-ok "zero active hb.run= containers"
 
 # 7. Check upstream credentials are set WITHOUT ever printing their values
 if [[ -n "${SSAP_UPSTREAM_KEY:-}" ]]; then

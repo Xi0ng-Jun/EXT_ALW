@@ -28,6 +28,8 @@ export WORKDIR="${PWD}/work"                             # fresh writable direct
 #   SSAP_GATEWAY, SSAP_UPSTREAM_KEY (never printed by any script)
 
 # 3. Read-only preflight + generate split scenarios (heldout14, remaining14, practice12) + dry-run (0 cost)
+#    On a shared server, other users' active hb.run= containers warn without blocking;
+#    set ALLOW_ACTIVE_CONTAINERS=1 only if you intentionally want to proceed alongside your own active containers.
 ./scripts/run_server_pipeline.sh preflight
 
 # 4. 1-request upstream wire probe for GEPA reflection (verifies thinking + effort=max before 48h launch)

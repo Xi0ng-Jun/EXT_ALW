@@ -17,6 +17,7 @@
 #   HOURS               Wall-clock budget per arm in hours (default: 48)
 #   PARALLEL            Concurrent solver slots (default: 4)
 #   SEED                Random seed for GEPA & interleaved eval waves (default: 0)
+#   ALLOW_ACTIVE_CONTAINERS  Set to 1 to warn instead of failing on your own active hb.run containers
 #
 # Usage:
 #   scripts/run_server_pipeline.sh {preflight|probe|gepa|mh|eval40|report|all}
@@ -27,7 +28,7 @@ EX_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 STAGE="${1:-}"
 if [[ -z "${STAGE}" || "${STAGE}" == "-h" || "${STAGE}" == "--help" ]]; then
-  sed -n '2,23p' "${BASH_SOURCE[0]}"
+  sed -n '2,24p' "${BASH_SOURCE[0]}"
   exit 0
 fi
 
@@ -41,7 +42,7 @@ HOURS="${HOURS:-48}"
 PARALLEL="${PARALLEL:-4}"
 SEED="${SEED:-0}"
 
-export EX_DIR HB_REPO V0_DIR
+export EX_DIR HB_REPO V0_DIR WORKDIR
 export PYTHONPATH="${EX_DIR}:${HB_REPO}/src:${EX_DIR}/third_party/gepa/src${PYTHONPATH:+:${PYTHONPATH}}"
 
 mkdir -p "${WORKDIR}/states" "${WORKDIR}/out" "${WORKDIR}/eval_states" "${WORKDIR}/report"
