@@ -35,14 +35,15 @@ export WORKDIR="${PWD}/work"                             # fresh writable direct
 # 4. 1-request upstream wire probe for GEPA reflection (verifies thinking + effort=max before 48h launch)
 ./scripts/run_server_pipeline.sh probe
 
-# 5. Run the full 1-week pipeline inside tmux/screen (or run individual stages one by one)
-./scripts/run_server_pipeline.sh gepa     # Stage 1: GEPA dev (48h cap + <=3h drain -> work/out/gepa/frozen_harness)
-./scripts/run_server_pipeline.sh mh       # Stage 2: Meta-Harness dev (48h cap + <=3h drain -> work/out/mh/frozen_harness)
-./scripts/run_server_pipeline.sh eval40   # Stages 3-5: heldout14 -> remaining14 -> independent practice12 (4 global slots)
-./scripts/run_server_pipeline.sh report   # 40-task paired Markdown + CSV + JSON report in work/report/
+# 5. Run the MH-first pipeline inside tmux/screen (~77h for full MH* 40-task results, then ~77h for GEPA*)
+./scripts/run_server_pipeline.sh all        # preflight -> probe -> mh -> eval40_mh -> report (saved to work/report_mh_only/) -> gepa -> eval40_gepa -> report
+
+# Or run each arm's full cycle independently:
+# ./scripts/run_server_pipeline.sh mh_full    # Stage 1-2: MH 48h dev + MH* 40-task eval + MH report (~77h)
+# ./scripts/run_server_pipeline.sh gepa_full  # Stage 3-4: GEPA 48h dev + GEPA* 40-task eval + combined report (~77h)
 ```
 
-Or run every stage sequentially with `./scripts/run_server_pipeline.sh all`. Every stage is safely resumable.
+Individual stages (`mh`, `eval40_mh`, `gepa`, `eval40_gepa`, `eval40`, `report`) are also available and safely resumable.
 
 ---
 

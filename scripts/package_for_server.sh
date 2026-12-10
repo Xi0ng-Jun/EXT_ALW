@@ -179,6 +179,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --preflight)
       shift
+      export EX_DIR="${EX_DIR:-${REPO_ROOT}}"
       bash <(emit_preflight_snippet) "$@"
       exit 0
       ;;

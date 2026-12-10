@@ -1002,11 +1002,18 @@ print("STDLIB_ONLY_E2E_OK")
                     text=True,
                 )
 
-            # (a) Another user's hb.run container -> [WARN], rc 0
-            r_other = run_pf({
+            # (a) Another user's hb.run container -> [WARN], rc 0 (also omit EX_DIR to verify standalone --preflight!)
+            env_no_ex = {k: v for k, v in base_env.items() if k != "EX_DIR"}
+            env_no_ex.update({
                 "FAKE_PS": "abc123 colleague_container",
                 "FAKE_WDIR": "/localdata/colleague/hb-run/out",
             })
+            r_other = subprocess.run(
+                [str(pkg_script), "--preflight"],
+                env=env_no_ex,
+                capture_output=True,
+                text=True,
+            )
             self.assertEqual(r_other.returncode, 0, r_other.stdout + r_other.stderr)
             self.assertIn("[WARN]", r_other.stderr)
             self.assertIn("another user", r_other.stderr)
@@ -1037,6 +1044,110 @@ print("STDLIB_ONLY_E2E_OK")
             })
             self.assertEqual(r_mount.returncode, 1, r_mount.stdout + r_mount.stderr)
             self.assertIn("[FAIL]", r_mount.stderr)
+
+    def test_single_arm_mh_first_then_gepa_combined_report(self) -> None:
+        import subprocess
+        from scripts.prepare_server_workdir import prepare_split_scenarios
+
+        pipeline_sh = Path(_REPO_ROOT) / "scripts" / "run_server_pipeline.sh"
+        hb_src = Path(sc.__file__).resolve().parents[1]
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            os.environ["STUB_COUNTER_DIR"] = str(td_p / "counters")
+            base_sc = create_stub_scenario(td_p / "base_sc")
+            workdir = td_p / "work"
+            created = prepare_split_scenarios(base_sc, workdir)
+
+            # Prepare MH* frozen output ONLY (no GEPA* yet!)
+            mh_out = workdir / "out" / "mh"
+            mh_h = copy_v0_harness(mh_out / "frozen_harness")
+            (mh_h / "CLAUDE.md").write_text("FIX_DRC FIX_LVS BETTER_PROMPT\n", encoding="utf-8")
+            (mh_out / "frozen_winner.json").write_text(
+                json.dumps({
+                    "hash": "m" * 64,
+                    "is_v0": False,
+                    "per_task": {t: {"score": 0.55, "outcome": "scored", "lvs_pass": True, "drc_pass": True}
+                                 for t in PRACTICE12_TASKS},
+                    "gateway_totals": {"requests": 600, "total_tokens": 180_000_000},
+                    "wall_clock_seconds": 40000.0,
+                }),
+                encoding="utf-8",
+            )
+
+            # Run MH* alone across all 3 splits -> 40 tasks
+            eval_states = workdir / "eval_states"
+            for sp in ("heldout14", "remaining14", "practice12"):
+                rc = run_40task_eval.main([
+                    "run",
+                    "--scenario", str(created[sp]),
+                    "--split", sp,
+                    "--state-root", str(eval_states),
+                    "--arm", f"MH*={mh_out}",
+                    "--parallel", "4",
+                    "--no-gateway",
+                    "--expected-response-model", "",
+                ])
+                self.assertEqual(rc, 0)
+
+            # Run pipeline report with ONLY MH* present -> creates work/report/ AND work/report_mh_only/
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": os.environ.get("HOME", str(td_p)),
+                "HB_REPO": str(hb_src.parent),
+                "BASE_SCENARIO": str(base_sc),
+                "BASELINE_ROOT": str(td_p / "unused_base"),
+                "WORKDIR": str(workdir),
+            }
+            p_mh_rep = subprocess.run(
+                [str(pipeline_sh), "report"], env=env, capture_output=True, text=True
+            )
+            self.assertEqual(p_mh_rep.returncode, 0, p_mh_rep.stdout + p_mh_rep.stderr)
+            self.assertTrue((workdir / "report_mh_only" / "report.json").is_file())
+            rep_mh = json.loads((workdir / "report_mh_only" / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_mh["arms"], ["MH*"])
+            self.assertEqual(rep_mh["summary"]["MH*"]["splits"]["all40"]["primary_counted"], 40)
+
+            # Now add GEPA* frozen output + 40-task eval -> combined report has BOTH MH* and GEPA*
+            gepa_out = workdir / "out" / "gepa"
+            gepa_h = copy_v0_harness(gepa_out / "frozen_harness")
+            (gepa_h / "CLAUDE.md").write_text("FIX_DRC BETTER_PROMPT\n", encoding="utf-8")
+            (gepa_out / "frozen_winner.json").write_text(
+                json.dumps({
+                    "hash": "g" * 64,
+                    "is_v0": False,
+                    "per_task": {t: {"score": 0.40, "outcome": "scored", "lvs_pass": True, "drc_pass": True}
+                                 for t in PRACTICE12_TASKS},
+                    "gateway_totals": {"requests": 400, "total_tokens": 110_000_000},
+                    "wall_clock_seconds": 38000.0,
+                }),
+                encoding="utf-8",
+            )
+            for sp in ("heldout14", "remaining14", "practice12"):
+                rc = run_40task_eval.main([
+                    "run",
+                    "--scenario", str(created[sp]),
+                    "--split", sp,
+                    "--state-root", str(eval_states),
+                    "--arm", f"GEPA*={gepa_out}",
+                    "--parallel", "4",
+                    "--no-gateway",
+                    "--expected-response-model", "",
+                ])
+                self.assertEqual(rc, 0)
+
+            p_comb = subprocess.run(
+                [str(pipeline_sh), "report"], env=env, capture_output=True, text=True
+            )
+            self.assertEqual(p_comb.returncode, 0, p_comb.stdout + p_comb.stderr)
+            rep_all = json.loads((workdir / "report" / "report.json").read_text(encoding="utf-8"))
+            self.assertIn("MH*", rep_all["arms"])
+            self.assertIn("GEPA*", rep_all["arms"])
+            self.assertEqual(rep_all["summary"]["MH*"]["splits"]["all40"]["primary_counted"], 40)
+            self.assertEqual(rep_all["summary"]["GEPA*"]["splits"]["all40"]["primary_counted"], 40)
+            # MH-only snapshot stays preserved with only MH*!
+            rep_mh_still = json.loads((workdir / "report_mh_only" / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_mh_still["arms"], ["MH*"])
 
 
 if __name__ == "__main__":

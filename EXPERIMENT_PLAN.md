@@ -62,20 +62,19 @@
 
 ---
 
-## 3. 全 40 题评估协议（`12 + 14 + 14 = 40`）与 1 周排期（合计 `~154h < 168h`）
+## 3. 全 40 题评估协议（`12 + 14 + 14 = 40`）与 1 周排期（MH 优先，合计 `~154h < 168h`）
 
-全 40 题由 `practice12`（12 题）+ `heldout14`（14 题）+ `remaining14`（14 题）组成。两臂开发串行各自独享 4 个并发槽位，消除跨臂网关竞争；考试阶段由 `scripts/run_40task_eval.py` 按随机交错 `(arm, task)` 波次调度至全局 4 槽（各自写入独立 `(arm, split)` 状态目录的 `side_imported` + `side_run` 账本，格式与 `side_exam.py@23123b4` 完全兼容）：
+全 40 题由 `practice12`（12 题）+ `heldout14`（14 题）+ `remaining14`（14 题）组成。采用 **Meta-Harness 优先完成全 40 题**的串行排期：先在约 **`~77h`（~3.2 天）** 内拿齐核心同范围主对照 `MH*` 的全部 40 题成绩与报告（自动保留快照至 `work/report_mh_only/`），再完成 `GEPA` 开发与全 40 题评估并生成合并总表（`work/report/`）。各阶段均通过 `scripts/run_server_pipeline.sh` 独享全局 4 槽，写入独立 `(arm, split)` 状态目录的 `side_imported` + `side_run` 账本（格式与 `side_exam.py@23123b4` 完全兼容）：
 
 | 阶段 | 时间窗口（自 `T0` 起） | 服务器动作（全局固定 4 槽） | 预计耗时 | 累计墙钟 |
 |---|---|---|---:|---:|
-| **Stage 1：GEPA 开发** | `T0 – T51h` | `run_gepa.py --hours 48 --parallel 4`（Gen-0 复用 `v0` 12 题缓存；48h 截止 + `≤ 3h` 排空并自动冻结 `GEPA*`） | `48h + ≤3h` | `~51h` |
-| **Stage 2：Meta-Harness 开发** | `T51h – T102h` | `run_meta_harness.py --hours 48 --parallel 4`（Gen-0 复用 `v0` 12 题缓存；48h 截止 + `≤ 3h` 排空并自动冻结 `MH*`） | `48h + ≤3h` | `~102h` |
-| **Stage 3：`heldout14` 留出考** | `T102h – T120h` | `run_40task_eval.py run --split heldout14`：`GEPA*`（14）+ `MH*`（14）随机交错配对跑完（仅当已提供 `--v0-existing` 完整 `v0` 留出记录或两臂同为 `v0` 时自动去重跳过） | `~18h` | `~120h` |
-| **Stage 4：`remaining14` 留出考** | `T120h – T138h` | `run_40task_eval.py run --split remaining14`：`GEPA*`（14）+ `MH*`（14）随机交错配对跑完；**至此全 40 题均已有分！** | `~18h` | `~138h` |
-| **Stage 5：`practice12` 独立复测** | `T138h – T154h` | `run_40task_eval.py run --split practice12 --v0-existing <csv>`：对 `GEPA*`（12）与 `MH*`（12）做全新独立 12 题复测，消除开发选型胜者诅咒（winner's curse），与 `Claude v5` 的独立 `practice12` 实测（`claude-v5-practice12`）实现 **1:1 严格口径对齐**（若 `v* == v0` 直接复用已有 `v0` 12 题基线） | `~16h` | **`~154h`** |
+| **Stage 1：Meta-Harness 开发** | `T0 – T51h` | `run_server_pipeline.sh mh`（`run_meta_harness.py --hours 48 --parallel 4`；Gen-0 复用 `v0` 12 题缓存；48h 截止 + `≤ 3h` 排空并自动冻结 `MH*`） | `48h + ≤3h` | `~51h` |
+| **Stage 2：`MH*` 全 40 题评估 + 阶段报告** | `T51h – T77h` | `run_server_pipeline.sh eval40_mh && run_server_pipeline.sh report`：依次跑完 `MH*` 的 `heldout14`（`~9h`）→ `remaining14`（`~9h`）→ `practice12` 独立复测（`~8h`，消除选型胜者诅咒、与 `Claude v5` 1:1 对齐）；**至此约 3.2 天即产出完整 `MH*` 40 题报告（保存于 `work/report_mh_only/` 与 `work/report/`）！** | `~26h` | **`~77h`** |
+| **Stage 3：GEPA 开发** | `T77h – T128h` | `run_server_pipeline.sh gepa`（`run_gepa.py --hours 48 --parallel 4`；Gen-0 复用 `v0` 12 题缓存；48h 截止 + `≤ 3h` 排空并自动冻结 `GEPA*`） | `48h + ≤3h` | `~128h` |
+| **Stage 4：`GEPA*` 全 40 题评估 + 合并总表** | `T128h – T154h` | `run_server_pipeline.sh eval40_gepa && run_server_pipeline.sh report`：依次跑完 `GEPA*` 的 `heldout14`（`~9h`）→ `remaining14`（`~9h`）→ `practice12` 独立复测（`~8h`；若 `MH*` 已冻结为 `v0` 且 `GEPA*` 亦为 `v0`，自动通过 `--v0-existing` 复用 `MH*` 的 `v0` 考试记录不重复跑），输出含 `Claude v0` / `MH*` / `GEPA*` / `Claude v5` 的全 40 题总表！ | `~26h` | **`~154h`** |
 | **可选跟进：`Claude v9` 补测** | 外部两臂结束后（或若两臂同冻结为 `v0`/已有 `v0` 留出考省出槽位） | `Claude v9` 干净交付试跑 + `heldout14` + `remaining14`（主表本周以已测完 40/40 的 `Claude v5` 作主对标，`v9` 作为后续补充） | `~26–29h` | 可选 |
 
-- **1 周红线余量：** 完整 Stage 1–5 预计 **`~154h`**（`< 168h`），留有约 `14h` 缓冲。注：现有归档中 `Claude v0` 仅含 `practice12`（12/12），故若某外部臂冻结为 `v0`，其 `practice12` 复测可通过 `--v0-existing` 直接跳过（省 `~8h`），而 `heldout14`/`remaining14` 仅在服务器上已有完整 `v0` 留出实测时才跳过复用（否则跑 1 份 `v0` 留出考，若两臂同为 `v0` 自动共享该份运行）。
+- **1 周红线余量：** 完整 Stage 1–4 预计 **`~154h`**（`< 168h`），留有约 `14h` 缓冲（也可直接运行 `./scripts/run_server_pipeline.sh mh_full` 先拿到 `MH*` 40 题结果，再运行 `gepa_full`，或一键 `./scripts/run_server_pipeline.sh all` 自动按 MH 优先顺序跑完且开局先执行 `probe` 快速验证上游接口）。注：现有归档中 `Claude v0` 仅含 `practice12`（12/12），故若某外部臂冻结为 `v0`，其 `practice12` 复测可通过 `--v0-existing` 直接跳过（省 `~8h`），而 `heldout14`/`remaining14` 仅在已有完整 `v0` 留出实测时才跳过复用（否则跑 1 份 `v0` 留出考，若另一臂亦冻结为 `v0` 自动复用该份运行）。
 - **双口径 40 题报告（`scripts/run_40task_eval.py report`）：** 自动汇总 `Claude v0`、`GEPA*`、`MH*`、`Claude v5`（以及可选 `Claude v9`）在 `practice12`（并列展示开发期选型分与独立复测分）、`heldout14`、`remaining14` 与 `all40` 上的 Markdown + CSV + JSON 配对表，同时报告：① 主分析（候选自身 0 请求崩溃导致的空格按 `0.0` 计入）、② 未补零原始计数与分母、③ GDS / DRC / LVS 通过数、④ `Gateway` 实录的开发阶段 Token、请求数与墙钟耗时。
 
 ---
